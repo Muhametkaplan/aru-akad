@@ -7,9 +7,15 @@ import {
   evaluateThresholdStatus,
   syncQuestionsWithGranularData,
 } from "../calculations";
+import {
+  getVisibleCoursesForUser,
+  reassignCourseInstructor,
+} from "../courseAccess";
 import { parseAndApplyCsvImport } from "../csvUtils";
 import {
+  applyBulkCoursesToState,
   applyBulkStudentsToOffering,
+  parseBulkCoursesFromExcelBuffer,
   parseBulkStudentsFromExcelBuffer,
   parseBulkStudentsFromPastedText,
 } from "../excelUtils";
@@ -168,5 +174,100 @@ describe("ARÜ-ÖDM Core Calculations", () => {
     assert.equal(applied.updatedOffering.students.length, 3);
     assert.equal(applied.updatedOffering.registeredStudents, 3);
     assert.equal(applied.updatedOffering.dataEntryMode, "granular");
+  });
+
+  it("strictly isolates instructor courses and syncs offerings on instructor reassignment", () => {
+    const state = structuredClone(INITIAL_SEED_STATE);
+    const ahmet = state.users.find((u) => u.id === "usr-ahmet")!;
+    const murat = state.users.find((u) => u.id === "usr-murat")!;
+
+    // Ahmet initially only sees ISL101 in instructor role
+    const ahmetInitial = getVisibleCoursesForUser(
+      state,
+      ahmet,
+      "instructor",
+      "2025-2026-bahar"
+    );
+    assert.deepEqual(
+      ahmetInitial.map((c) => c.code),
+      ["ISL101"]
+    );
+
+    // Reassign ISL101 from Ahmet to Murat -> Ahmet should see 0 courses (NO fallback to department courses!)
+    const reassigned = reassignCourseInstructor(state, "crs-isl101", murat.id);
+    const ahmetAfter = getVisibleCoursesForUser(
+      reassigned,
+      ahmet,
+      "instructor",
+      "2025-2026-bahar"
+    );
+    const muratAfter = getVisibleCoursesForUser(
+      reassigned,
+      murat,
+      "instructor",
+      "2025-2026-bahar"
+    );
+    assert.deepEqual(ahmetAfter, []);
+    assert.deepEqual(
+      muratAfter.map((c) => c.code),
+      ["ISL101", "ISL302"]
+    );
+
+    // In department_head role, Ahmet still sees all İşletme department courses
+    const ahmetAsChair = getVisibleCoursesForUser(
+      reassigned,
+      ahmet,
+      "department_head",
+      "2025-2026-bahar"
+    );
+    assert.deepEqual(
+      ahmetAsChair.map((c) => c.code),
+      ["ISL101", "ISL302"]
+    );
+  });
+
+  it("imports bulk courses and auto-creates missing instructors from Excel with strict visibility", () => {
+    const state = structuredClone(INITIAL_SEED_STATE);
+    const iibfDepts = state.departments.filter((d) => d.facultyId === "fac-iibf");
+
+    const ws = XLSX.utils.aoa_to_sheet([
+      ["DersKodu", "DersAdi", "BolumKodu", "YurutucuUnvan", "YurutucuAdSoyad", "YurutucuEposta", "AKTS", "Kredi"],
+      ["ISL204", "Maliyet Muhasebesi", "ISL", "Doç. Dr.", "Selin Karadağ", "selin.karadag@ardahan.edu.tr", 5, 3],
+      ["ISL308", "Örgütsel Davranış", "ISL", "Doç. Dr.", "Selin Karadağ", "selin.karadag@ardahan.edu.tr", 5, 3],
+      ["ISL101", "İşletme Bilimine Giriş", "ISL", "", "Dr. Öğr. Üyesi Ahmet Yılmaz", "", 5, 3],
+    ]);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Dersler");
+    const buffer = XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
+
+    const parsed = parseBulkCoursesFromExcelBuffer(
+      buffer,
+      state,
+      iibfDepts,
+      "dept-isletme"
+    );
+    assert.equal(parsed.newCoursesCount, 2);
+    assert.equal(parsed.existingCoursesCount, 1);
+    assert.equal(parsed.newInstructorsCount, 1);
+
+    const applied = applyBulkCoursesToState(state, parsed);
+    assert.equal(applied.createdInstructorsCount, 1);
+    assert.equal(applied.addedCoursesCount, 2);
+    assert.equal(applied.updatedCoursesCount, 1);
+
+    const selin = applied.updatedState.users.find(
+      (u) => u.email === "selin.karadag@ardahan.edu.tr"
+    );
+    assert.ok(selin);
+    const selinCourses = getVisibleCoursesForUser(
+      applied.updatedState,
+      selin,
+      "instructor",
+      "2025-2026-bahar"
+    );
+    assert.deepEqual(
+      selinCourses.map((c) => c.code),
+      ["ISL204", "ISL308"]
+    );
   });
 });

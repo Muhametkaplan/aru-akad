@@ -6,6 +6,7 @@ import { AdminDashboard } from "@/components/admin/AdminDashboard";
 import { LoginScreen } from "@/components/auth/LoginScreen";
 import { InstructorWorkspace } from "@/components/instructor/InstructorWorkspace";
 import { TopHeader } from "@/components/layout/TopHeader";
+import { getVisibleCoursesForUser } from "@/lib/courseAccess";
 import {
   createDataService,
   getStorageBackendInfo,
@@ -153,11 +154,15 @@ export default function HomePage() {
     setAdminInspectingCourse(false);
 
     if (storeState) {
-      const firstUserCourse = storeState.courses.find(
-        (c) => c.defaultInstructorId === loggedUserId
-      );
-      if (firstUserCourse) {
-        setSelectedCourseId(firstUserCourse.id);
+      const loggedUser = storeState.users.find((u) => u.id === loggedUserId);
+      if (loggedUser) {
+        const visible = getVisibleCoursesForUser(
+          storeState,
+          loggedUser,
+          role,
+          selectedTermId
+        );
+        setSelectedCourseId(visible[0]?.id ?? "");
       }
     }
   };
@@ -165,6 +170,21 @@ export default function HomePage() {
   const handleSwitchRole = (role: RoleType) => {
     setActiveRole(role);
     setAdminInspectingCourse(false);
+
+    if (storeState && userId) {
+      const user = storeState.users.find((u) => u.id === userId);
+      if (user) {
+        const visible = getVisibleCoursesForUser(
+          storeState,
+          user,
+          role,
+          selectedTermId
+        );
+        if (!visible.some((c) => c.id === selectedCourseId)) {
+          setSelectedCourseId(visible[0]?.id ?? "");
+        }
+      }
+    }
   };
 
   if (!storeState) {

@@ -15,6 +15,7 @@ import { GeneralAndWeightsPanel } from "@/components/instructor/GeneralAndWeight
 import { QuestionMatrixPanel } from "@/components/instructor/QuestionMatrixPanel";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { computeCourseAnalytics } from "@/lib/calculations";
+import { getVisibleCoursesForUser } from "@/lib/courseAccess";
 import type {
   AruOdmStoreState,
   CourseOffering,
@@ -50,28 +51,12 @@ export function InstructorWorkspace({
 }: InstructorWorkspaceProps) {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("setup");
 
-  // Yetki kapsamına göre ders listesi
-  const visibleCourses = useMemo(() => {
-    if (activeRole === "dean" || activeRole === "vice_dean") {
-      return state.courses.filter((c) => c.facultyId === currentUser.facultyId);
-    }
-    if (activeRole === "department_head") {
-      return state.courses.filter((c) => c.departmentId === currentUser.departmentId);
-    }
-    // Öğretim elemanı: kendi yürüttüğü dersler (yoksa bölüm dersleri)
-    const own = state.courses.filter((c) => c.defaultInstructorId === currentUser.id);
-    const offeringCourseIds = new Set(
-      state.offerings
-        .filter((o) => o.instructorId === currentUser.id)
-        .map((o) => o.courseId)
-    );
-    const merged = state.courses.filter(
-      (c) => own.some((o) => o.id === c.id) || offeringCourseIds.has(c.id)
-    );
-    return merged.length > 0
-      ? merged
-      : state.courses.filter((c) => c.departmentId === currentUser.departmentId);
-  }, [state.courses, state.offerings, activeRole, currentUser]);
+  // Yetki ve dönem kapsamına göre sıkı ders listesi
+  const visibleCourses = useMemo(
+    () =>
+      getVisibleCoursesForUser(state, currentUser, activeRole, selectedTermId),
+    [state, currentUser, activeRole, selectedTermId]
+  );
 
   const activeCourse =
     visibleCourses.find((c) => c.id === selectedCourseId) ?? visibleCourses[0];
@@ -97,8 +82,18 @@ export function InstructorWorkspace({
 
   if (!activeCourse) {
     return (
-      <div className="rounded-2xl bg-white border border-slate-200 p-8 text-center text-sm text-slate-600">
-        Size atanmış ders bulunamadı. İdareci modülünden ders tanımlayabilirsiniz.
+      <div className="rounded-2xl bg-white border border-slate-200 shadow-card p-8 text-center space-y-2">
+        <div className="mx-auto h-12 w-12 rounded-2xl bg-slate-100 text-slate-500 flex items-center justify-center">
+          <BookOpen className="w-6 h-6" />
+        </div>
+        <h3 className="text-base font-bold text-aru-navy">
+          Bu Dönem İçin Size Atanmış Ders Bulunmuyor
+        </h3>
+        <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
+          Öğretim elemanı hesabında güvenlik ve gizlilik gereği yalnızca yürütücüsü
+          olduğunuz dersler görüntülenir. Bölüm Başkanı veya Dekanlık üzerinden ders
+          ataması yapıldığında dersleriniz otomatik olarak burada listelenir.
+        </p>
       </div>
     );
   }
@@ -114,9 +109,14 @@ export function InstructorWorkspace({
           <div>
             <label
               htmlFor="instructor-course-select"
-              className="block text-[11px] font-bold uppercase tracking-wider text-slate-500"
+              className="flex flex-wrap items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500"
             >
-              Çalışılan Ders ({activeTerm?.label})
+              <span>Çalışılan Ders ({activeTerm?.label})</span>
+              {activeRole === "instructor" && (
+                <span className="rounded-full bg-sky-50 border border-sky-200 px-2 py-0.5 text-[10px] font-semibold normal-case tracking-normal text-aru-blue">
+                  Yalnızca kendi dersleriniz ({visibleCourses.length})
+                </span>
+              )}
             </label>
             <select
               id="instructor-course-select"
