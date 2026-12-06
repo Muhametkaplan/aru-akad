@@ -4,6 +4,7 @@ import React, { useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
+  ClipboardPaste,
   Download,
   FileSpreadsheet,
   FileUp,
@@ -28,6 +29,14 @@ import {
   exportCourseOfferingJson,
   parseAndApplyCsvImport,
 } from "@/lib/csvUtils";
+import {
+  applyBulkStudentsToOffering,
+  downloadStudentBulkExcelTemplate,
+  parseBulkStudentsFromExcelBuffer,
+  parseBulkStudentsFromPastedText,
+  type BulkImportMode,
+  type BulkStudentParseResult,
+} from "@/lib/excelUtils";
 import type {
   CourseAnalyticsSummary,
   CourseOffering,
@@ -55,7 +64,16 @@ export function DataEntryPanel({
   } | null>(null);
   const [newStudentNo, setNewStudentNo] = useState("");
   const [newStudentName, setNewStudentName] = useState("");
+  const [bulkExcelModalOpen, setBulkExcelModalOpen] = useState(false);
+  const [bulkTab, setBulkTab] = useState<"file" | "paste">("file");
+  const [bulkImportMode, setBulkImportMode] = useState<BulkImportMode>("merge");
+  const [bulkPasteText, setBulkPasteText] = useState("");
+  const [bulkPreview, setBulkPreview] = useState<BulkStudentParseResult | null>(null);
+  const [bulkError, setBulkError] = useState<string | null>(null);
+  const [bulkFileName, setBulkFileName] = useState<string | null>(null);
+  const [bulkSuccessBanner, setBulkSuccessBanner] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const bulkExcelFileInputRef = useRef<HTMLInputElement>(null);
 
   const handleModeSwitch = (targetMode: DataEntryMode) => {
     if (targetMode === offering.dataEntryMode) return;
@@ -185,11 +203,76 @@ export function DataEntryPanel({
     }));
   };
 
+  const openBulkExcelModal = () => {
+    setBulkError(null);
+    setBulkPreview(null);
+    setBulkFileName(null);
+    setBulkPasteText("");
+    setBulkTab("file");
+    setBulkImportMode("merge");
+    setBulkExcelModalOpen(true);
+  };
+
+  const handleBulkExcelFileSelect = async (file: File) => {
+    setBulkError(null);
+    setBulkFileName(file.name);
+    try {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith(".csv") || lower.endsWith(".tsv") || lower.endsWith(".txt")) {
+        const text = await file.text();
+        const parsed = parseBulkStudentsFromPastedText(text, offering);
+        setBulkPreview(parsed);
+      } else {
+        const buffer = await file.arrayBuffer();
+        const parsed = parseBulkStudentsFromExcelBuffer(buffer, offering);
+        setBulkPreview(parsed);
+      }
+    } catch (err) {
+      setBulkPreview(null);
+      setBulkError(
+        err instanceof Error ? err.message : "Excel dosyası okunamadı."
+      );
+    }
+  };
+
+  const handleBulkPasteChange = (value: string) => {
+    setBulkPasteText(value);
+    setBulkError(null);
+    if (!value.trim()) {
+      setBulkPreview(null);
+      return;
+    }
+    try {
+      const parsed = parseBulkStudentsFromPastedText(value, offering);
+      setBulkPreview(parsed);
+    } catch (err) {
+      setBulkPreview(null);
+      setBulkError(
+        err instanceof Error ? err.message : "Yapıştırılan veri çözümlenemedi."
+      );
+    }
+  };
+
+  const handleConfirmBulkImport = () => {
+    if (!bulkPreview) return;
+    const result = applyBulkStudentsToOffering(offering, bulkPreview, bulkImportMode);
+    onUpdateOffering(() => result.updatedOffering);
+    setBulkSuccessBanner(result.message);
+    setBulkExcelModalOpen(false);
+  };
+
   const handleFileUpload = async (file: File) => {
     setUploadFeedback(null);
     try {
-      const text = await file.text();
-      if (file.name.toLowerCase().endsWith(".json")) {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith(".xlsx") || lower.endsWith(".xls")) {
+        const buffer = await file.arrayBuffer();
+        const parsed = parseBulkStudentsFromExcelBuffer(buffer, offering);
+        const applied = applyBulkStudentsToOffering(offering, parsed, "merge");
+        onUpdateOffering(() => applied.updatedOffering);
+        setUploadFeedback({ type: "success", text: applied.message });
+      } else if (lower.endsWith(".json")) {
+        const text = await file.text();
         const parsed = JSON.parse(text) as CourseOffering;
         if (!parsed || !Array.isArray(parsed.questions) || !Array.isArray(parsed.docs)) {
           throw new Error("Geçersiz ARÜ-AKAD JSON yedek dosyası.");
@@ -206,6 +289,7 @@ export function DataEntryPanel({
           text: "JSON ders verisi başarıyla içe aktarıldı ve dönem kaydıyla senkronize edildi.",
         });
       } else {
+        const text = await file.text();
         const result = parseAndApplyCsvImport(text, offering);
         onUpdateOffering(() => result.updatedOffering);
         setUploadFeedback({ type: "success", text: result.message });
@@ -445,6 +529,24 @@ export function DataEntryPanel({
             </table>
           </div>
 
+          {/* Toplu Excel Aktarım Bildirimi */}
+          {bulkSuccessBanner && (
+            <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-2.5 flex items-center justify-between gap-2 text-xs font-medium text-emerald-800">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>{bulkSuccessBanner}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBulkSuccessBanner(null)}
+                className="rounded-md p-1 text-emerald-600 hover:bg-emerald-100"
+                aria-label="Bildirimi kapat"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* Yeni Öğrenci Ekleme Satırı */}
           <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
             <input
@@ -469,6 +571,15 @@ export function DataEntryPanel({
             >
               <Plus className="w-4 h-4" />
               <span>Öğrenci Ekle</span>
+            </button>
+            <button
+              type="button"
+              onClick={openBulkExcelModal}
+              title="Excel (.xlsx, .xls, .csv) dosyası veya kopyala-yapıştır ile toplu öğrenci ekle"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 text-xs font-semibold transition-colors shadow-sm"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              <span>Excel ile Toplu Ekle</span>
             </button>
           </div>
         </section>
@@ -582,7 +693,7 @@ export function DataEntryPanel({
               <div className="flex items-center gap-2">
                 <FileUp className="w-5 h-5 text-aru-blue" />
                 <h3 className="text-base font-bold text-aru-navy">
-                  CSV veya JSON Veri Yükle
+                  Excel, CSV veya JSON Veri Yükle
                 </h3>
               </div>
               <button
@@ -606,19 +717,20 @@ export function DataEntryPanel({
             >
               <Upload className="w-8 h-8 text-aru-blue mx-auto mb-2" />
               <p className="text-xs font-bold text-slate-800">
-                Dosya seçmek için tıklayın (.csv veya .json)
+                Dosya seçmek için tıklayın (.xlsx, .xls, .csv veya .json)
               </p>
               <p className="text-[11px] text-slate-500 mt-1">
-                Türkçe Excel noktalı virgül (;) ve virgül (,) ayraçları desteklenir.
+                Excel çalışma kitapları ile Türkçe noktalı virgül (;) ve virgül (,) ayraçlı CSV dosyaları desteklenir.
               </p>
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".csv,.json,text/csv,application/json"
+                accept=".xlsx,.xls,.csv,.json,text/csv,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
                 className="hidden"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
                   if (file) handleFileUpload(file);
+                  e.target.value = "";
                 }}
               />
             </div>
@@ -647,6 +759,262 @@ export function DataEntryPanel({
                 className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-4 py-2 text-xs font-semibold text-slate-700"
               >
                 Kapat
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Excel ile Toplu Öğrenci Ekleme Modalı */}
+      {bulkExcelModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white shadow-2xl border border-slate-200 p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center">
+                  <FileSpreadsheet className="w-5 h-5 text-emerald-600" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-aru-navy">
+                    Excel ile Toplu Öğrenci Ekle
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    OBS / Excel listesini (.xlsx, .xls, .csv) yükleyin veya doğrudan kopyalayıp yapıştırın.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBulkExcelModalOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                aria-label="Kapat"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Yöntem Sekmeleri + Şablon İndirme Kısayolu */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBulkTab("file");
+                    setBulkError(null);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
+                    bulkTab === "file"
+                      ? "bg-emerald-600 text-white shadow-sm"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Excel Dosyası Yükle</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBulkTab("paste");
+                    setBulkError(null);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
+                    bulkTab === "paste"
+                      ? "bg-emerald-600 text-white shadow-sm"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5" />
+                  <span>Excel&apos;den Yapıştır</span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => downloadStudentBulkExcelTemplate(offering, courseCode)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 px-3 py-1.5 text-xs font-semibold text-emerald-800 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Örnek Excel Şablonu (.xlsx)</span>
+              </button>
+            </div>
+
+            {/* Sekme 1: Excel Dosyası Yükle */}
+            {bulkTab === "file" ? (
+              <div
+                onClick={() => bulkExcelFileInputRef.current?.click()}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const dropped = e.dataTransfer.files?.[0];
+                  if (dropped) void handleBulkExcelFileSelect(dropped);
+                }}
+                className="cursor-pointer rounded-xl border-2 border-dashed border-emerald-300 hover:border-emerald-500 bg-emerald-50/40 hover:bg-emerald-50/80 p-7 text-center transition-colors"
+              >
+                <FileSpreadsheet className="w-9 h-9 text-emerald-600 mx-auto mb-2" />
+                <p className="text-xs font-bold text-slate-800">
+                  {bulkFileName
+                    ? `Seçilen dosya: ${bulkFileName} (değiştirmek için tıklayın)`
+                    : "Excel dosyasını buraya sürükleyin veya seçmek için tıklayın"}
+                </p>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Desteklenen biçimler: <strong>.xlsx, .xls, .csv</strong> — &ldquo;Öğrenci No&rdquo;, &ldquo;Ad Soyad&rdquo; (veya ayrı &ldquo;Ad&rdquo; / &ldquo;Soyad&rdquo;) ve isteğe bağlı soru puan sütunları otomatik eşleştirilir.
+                </p>
+                <input
+                  ref={bulkExcelFileInputRef}
+                  type="file"
+                  accept=".xlsx,.xls,.csv,.tsv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void handleBulkExcelFileSelect(file);
+                    e.target.value = "";
+                  }}
+                />
+              </div>
+            ) : (
+              /* Sekme 2: Excel'den Kopyala-Yapıştır */
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Excel veya OBS tablosundan öğrenci satırlarını kopyalayıp (Ctrl+C) aşağıya yapıştırın (Ctrl+V):
+                </label>
+                <textarea
+                  rows={6}
+                  value={bulkPasteText}
+                  onChange={(e) => handleBulkPasteChange(e.target.value)}
+                  placeholder={"250101101\tAhmet Yılmaz\n250101102\tAyşe Demir\n250101103\tMehmet Kaya"}
+                  className="w-full rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:border-emerald-500 p-3 font-mono text-xs text-slate-800 focus:outline-none"
+                />
+                <p className="text-[11px] text-slate-500">
+                  Başlıklı (<code>OgrenciNo / AdSoyad / V1 / F1...</code>) veya başlıksız 2–3 sütunlu (<code>No + Ad Soyad</code> veya <code>No + Ad + Soyad</code>) Excel seçimleri otomatik algılanır.
+                </p>
+              </div>
+            )}
+
+            {/* Hata Mesajı */}
+            {bulkError && (
+              <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-xs font-medium text-rose-800 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                <span>{bulkError}</span>
+              </div>
+            )}
+
+            {/* Canlı Önizleme ve Aktarım Seçeneği */}
+            {bulkPreview && (
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 text-emerald-800 font-bold px-2.5 py-0.5">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {bulkPreview.rows.length} Öğrenci Algılandı
+                    </span>
+                    <span className="rounded-full bg-sky-100 text-sky-800 font-semibold px-2.5 py-0.5">
+                      {bulkPreview.newCount} Yeni
+                    </span>
+                    {bulkPreview.existingCount > 0 && (
+                      <span className="rounded-full bg-amber-100 text-amber-800 font-semibold px-2.5 py-0.5">
+                        {bulkPreview.existingCount} Mevcut
+                      </span>
+                    )}
+                    {bulkPreview.matchedQuestionCodes.length > 0 && (
+                      <span className="rounded-full bg-indigo-100 text-indigo-800 font-semibold px-2.5 py-0.5">
+                        Not Sütunları: {bulkPreview.matchedQuestionCodes.join(", ")}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-600">
+                        <th className="py-2 px-3 w-10">#</th>
+                        <th className="py-2 px-3">Öğrenci No</th>
+                        <th className="py-2 px-3">Ad Soyad</th>
+                        <th className="py-2 px-3 text-right">Durum</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {bulkPreview.rows.slice(0, 8).map((row, idx) => (
+                        <tr key={`${row.studentNo}-${idx}`}>
+                          <td className="py-1.5 px-3 font-mono text-slate-400">{idx + 1}</td>
+                          <td className="py-1.5 px-3 font-mono font-semibold text-slate-800">
+                            {row.studentNo}
+                          </td>
+                          <td className="py-1.5 px-3 text-slate-800">{row.fullName}</td>
+                          <td className="py-1.5 px-3 text-right">
+                            <span
+                              className={`inline-flex rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                                row.isExisting
+                                  ? "bg-amber-50 text-amber-700 border border-amber-200"
+                                  : "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                              }`}
+                            >
+                              {row.isExisting ? "Güncellenecek" : "Yeni"}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {bulkPreview.rows.length > 8 && (
+                    <div className="px-3 py-1.5 text-[11px] text-slate-500 bg-slate-50 border-t border-slate-100 text-center">
+                      ... ve {bulkPreview.rows.length - 8} öğrenci daha
+                    </div>
+                  )}
+                </div>
+
+                {/* Mevcut Listeye Ekle vs Değiştir */}
+                <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
+                  <label className="inline-flex items-center gap-2 cursor-pointer font-medium text-slate-700">
+                    <input
+                      type="radio"
+                      name="bulkImportMode"
+                      checked={bulkImportMode === "merge"}
+                      onChange={() => setBulkImportMode("merge")}
+                      className="accent-emerald-600"
+                    />
+                    <span>Mevcut listeye ekle (eşleşen numaraları güncelle)</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer font-medium text-slate-700">
+                    <input
+                      type="radio"
+                      name="bulkImportMode"
+                      checked={bulkImportMode === "replace"}
+                      onChange={() => setBulkImportMode("replace")}
+                      className="accent-rose-600"
+                    />
+                    <span>Mevcut listeyi tamamen değiştir</span>
+                  </label>
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setBulkExcelModalOpen(false)}
+                className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-4 py-2 text-xs font-semibold text-slate-700"
+              >
+                İptal
+              </button>
+              <button
+                type="button"
+                disabled={!bulkPreview}
+                onClick={handleConfirmBulkImport}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white px-4 py-2 text-xs font-semibold transition-colors shadow-sm"
+              >
+                <Plus className="w-4 h-4" />
+                <span>
+                  {bulkPreview
+                    ? `${bulkPreview.rows.length} Öğrenciyi Aktar`
+                    : "Öğrencileri Aktar"}
+                </span>
               </button>
             </div>
           </div>

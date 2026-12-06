@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import * as XLSX from "xlsx";
 import { generateAiEvaluation } from "../aiEngine";
 import {
   computeCourseAnalytics,
@@ -7,6 +8,11 @@ import {
   syncQuestionsWithGranularData,
 } from "../calculations";
 import { parseAndApplyCsvImport } from "../csvUtils";
+import {
+  applyBulkStudentsToOffering,
+  parseBulkStudentsFromExcelBuffer,
+  parseBulkStudentsFromPastedText,
+} from "../excelUtils";
 import { INITIAL_SEED_STATE } from "../seedData";
 
 describe("ARÜ-ÖDM Core Calculations", () => {
@@ -100,5 +106,67 @@ describe("ARÜ-ÖDM Core Calculations", () => {
     assert.ok(ai.recommendations.length > 0);
     assert.ok(ai.criticalAlerts.length > 0);
     assert.ok(ai.nextTermChecklist.length > 0);
+  });
+
+  it("imports bulk students from native .xlsx buffer with separate Ad/Soyad and merges cleanly", () => {
+    const offering = structuredClone(
+      INITIAL_SEED_STATE.offerings.find((o) => o.id === "crs-isl101__2025-2026-bahar")!
+    );
+    const existingFirst = offering.students[0];
+    const ws = XLSX.utils.aoa_to_sheet([
+      ["Ardahan Üniversitesi OBS Sınıf Listesi"],
+      ["Sıra No", "Öğrenci No", "Ad", "Soyad", "V1"],
+      [1, existingFirst.studentNo, "Güncel", "Öğrenci", 38],
+      [2, "250101901", "Selin", "Arslan", 32],
+      [3, "250101902", "Burak", "Çelik", 28],
+    ]);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Liste");
+    const buffer = XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
+
+    const parsed = parseBulkStudentsFromExcelBuffer(buffer, offering);
+    assert.equal(parsed.rows.length, 3);
+    assert.equal(parsed.existingCount, 1);
+    assert.equal(parsed.newCount, 2);
+    assert.deepEqual(parsed.matchedQuestionCodes, ["V1"]);
+
+    const applied = applyBulkStudentsToOffering(offering, parsed, "merge");
+    assert.equal(applied.addedCount, 2);
+    assert.equal(applied.updatedCount, 1);
+    assert.equal(applied.updatedOffering.students.length, offering.students.length + 2);
+    assert.equal(applied.updatedOffering.registeredStudents, offering.students.length + 2);
+
+    const updatedFirst = applied.updatedOffering.students.find(
+      (s) => s.studentNo === existingFirst.studentNo
+    );
+    assert.equal(updatedFirst?.fullName, "Güncel Öğrenci");
+    assert.equal(updatedFirst?.scores["q-isl101-v1"], 38);
+    // Unrelated question score must remain intact during merge
+    assert.equal(
+      updatedFirst?.scores["q-isl101-f1"],
+      existingFirst.scores["q-isl101-f1"]
+    );
+  });
+
+  it("parses headerless tab-separated Excel paste and supports replace mode", () => {
+    const offering = structuredClone(
+      INITIAL_SEED_STATE.offerings.find((o) => o.id === "crs-isl101__2026-2027-guz")!
+    );
+    const pasted = [
+      "250101501\tElif Şahin",
+      "250101502\tEmre Özdemir",
+      "250101503\tZeynep Kurt",
+    ].join("\n");
+
+    const parsed = parseBulkStudentsFromPastedText(pasted, offering);
+    assert.equal(parsed.hasHeader, false);
+    assert.equal(parsed.rows.length, 3);
+    assert.equal(parsed.rows[0].studentNo, "250101501");
+    assert.equal(parsed.rows[0].fullName, "Elif Şahin");
+
+    const applied = applyBulkStudentsToOffering(offering, parsed, "replace");
+    assert.equal(applied.updatedOffering.students.length, 3);
+    assert.equal(applied.updatedOffering.registeredStudents, 3);
+    assert.equal(applied.updatedOffering.dataEntryMode, "granular");
   });
 });
