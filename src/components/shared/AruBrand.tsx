@@ -5,6 +5,8 @@ interface AruCrestProps {
   className?: string;
 }
 
+const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
+
 /**
  * Ardahan Üniversitesi resmi logosunu tüm ekranlarda ve @media print raporlarda
  * yüksek netlikle gösteren marka bileşeni.
@@ -17,7 +19,7 @@ export function AruCrest({ size = 40, className = "" }: AruCrestProps) {
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
-        src="/images/aru-logo.png"
+        src={`${basePath}/images/aru-logo.png`}
         alt="Ardahan Üniversitesi Resmi Logosu"
         width={size}
         height={size}
